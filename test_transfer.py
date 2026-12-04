@@ -1,0 +1,202 @@
+"""Integration regression with local HTTPS, the real sender client and isolated data."""
+import http.client
+import gc
+from contextlib import closing
+import io
+import ipaddress
+import json
+import os
+import re
+import socket
+import sqlite3
+import ssl
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+WEB = Path(os.environ["AQIS_WEB_PROJECT"])
+sys.path.insert(0, str(WEB))
+os.environ["DB_BACKEND"] = "sqlite"
+os.environ["VISION_INGEST_KEY"] = "test-key"
+import uvicorn
+from PIL import Image
+from backend import db, db_sqlite
+from backend.main import app
+from backend.routers import vision, vision_ingest
+from backend.security import require_user
+from backend.setup_vision import setup
+import sender
+
+
+def local_certificate(root):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "AQIS loopback test")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+            .sign(key, hashes.SHA256()))
+    pem, private = root / "local.pem", root / "local.key"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    return pem, private
+
+
+class LocalApi:
+    def __init__(self, port, pem):
+        self.port = port
+        self.context = ssl.create_default_context(cafile=str(pem))
+
+    def request(self, method, route, body=None, key="test-key", mime="application/json"):
+        client = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=self.context)
+        try:
+            client.request(method, route, body, {"Content-Type": mime, "X-API-Key": key})
+            response = client.getresponse()
+            return response.status, response.read()
+        finally:
+            client.close()
+
+def create_test_db(path):
+    # Mirror the checked-in MSSQL column names and required columns.
+    ddl = (WEB / "mssql_query.sql").read_text(encoding="utf-8-sig")
+    with closing(sqlite3.connect(path)) as con, con:
+        for table, body in re.findall(r"CREATE TABLE \[dbo\]\.\[(\w+)\] \((.*?)\n    \);", ddl, re.S):
+            columns = []
+            for name, decl in re.findall(r"^        \[(\w+)\] ([^\n]+)", body, re.M):
+                if "IDENTITY" in decl:
+                    columns.append(f"{name} INTEGER PRIMARY KEY")
+                    continue
+                text = name + (" INTEGER" if decl.startswith("INT") else " TEXT")
+                if "NOT NULL" in decl:
+                    text += " NOT NULL"
+                if " DEFAULT " in decl:
+                    default = re.search(r"DEFAULT \('([^']*)'\)", decl)
+                    text += " DEFAULT " + ("'" + default[1] + "'" if default else "CURRENT_TIMESTAMP")
+                columns.append(text)
+            con.execute(f"CREATE TABLE {table} ({','.join(columns)})")
+        con.execute("CREATE UNIQUE INDEX detail_point ON t_vision_inspection_detail(vision_inspection_id,weld_point_id)")
+        con.execute("CREATE UNIQUE INDEX lot_no_idx ON t_lot(lot_no)")
+
+
+class Flow(unittest.TestCase):
+    def test_source_filters_and_late_finalization(self):
+        with closing(sqlite3.connect(":memory:")) as source:
+            source.row_factory = sqlite3.Row
+            source.executescript("""
+                CREATE TABLE t_prdt_result(prdt_sn,start_dt,end_dt,result,is_img_del,isVisible,is_test_mode);
+                CREATE TABLE t_point_result(prdt_sn,point_cd,ins_cd,p_result,yolo_ng_reason,insp_dt,
+                    result_img_path,result_img_name,is_test_mode);
+                INSERT INTO t_prdt_result VALUES
+                    ('A',1,2,NULL,'N','Y','N'), ('B',1,2,'OK','N','N','N'),
+                    ('C',1,2,'OK','N','Y','Y'), ('D',1,2,'NG','Y','Y','N');
+                INSERT INTO t_point_result VALUES
+                    ('D','PI001','INS001','N',NULL,2,NULL,NULL,'N'),
+                    ('D','PI002','INS001','Y',NULL,2,NULL,NULL,'Y');""")
+
+            class Cursor:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    self.cur.close()
+                def execute(self, sql, params):
+                    self.cur = source.execute(sql.replace("%s", "?"), params)
+                def fetchall(self):
+                    return self.cur.fetchall()
+
+            class Source:
+                cursor = Cursor
+
+            eligible = list(sender.batches(Source()))
+            self.assertEqual([(p["prdt_sn"], len(r)) for p,r in eligible], [("D",1)])
+            self.assertEqual(eligible[0][1][0]["point_cd"], "PI001")
+            self.assertEqual(list(sender.batches(Source(), "A")), [])
+            source.execute("UPDATE t_prdt_result SET result='OK' WHERE prdt_sn='A'")
+            self.assertEqual(next(sender.batches(Source(), "A"))[0]["prdt_sn"], "A")
+
+    def test_late_image_replay_and_dashboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dbfile = root / "factory.db"
+            create_test_db(dbfile)
+            images = root / "serve"
+            with patch.object(db, "DB_PATH", dbfile), patch.object(db_sqlite, "DB_PATH", dbfile), \
+                 patch.object(vision, "IMAGE_DIR", images), patch.object(vision_ingest, "IMAGE_DIR", images):
+                equip = {"recipe_effective_from":"2026-01-01","weld_type":{"PI001":"TEST","PI002":"TEST"},
+                         "machines":{code:{"manufacturer":"TEST","model_name":"TEST","install_date":"2026-01-01"}
+                                     for code in ("CAM-PI001","CAM-PI002","WELD-001","WELD-002")}}
+                setup(equip)
+                setup(equip)
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", 0))
+                    pem, private = local_certificate(root)
+                    api = LocalApi(sock.getsockname()[1], pem)
+                    server = uvicorn.Server(uvicorn.Config(app, log_level="error", ssl_certfile=str(pem),
+                                                           ssl_keyfile=str(private)))
+                    thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
+                    app.dependency_overrides[require_user] = lambda: {"role":"ADMIN"}
+                    thread.start()
+                    try:
+                        for _ in range(100):
+                            if server.started:
+                                break
+                            time.sleep(.05)
+                        with patch.dict(os.environ, {"REQUESTS_CA_BUNDLE":str(pem), "NO_PROXY":"127.0.0.1"}):
+                            self.exercise(root, api)
+                    finally:
+                        server.should_exit = True
+                        thread.join(10)
+                        app.dependency_overrides.pop(require_user, None)
+                        gc.collect()
+
+    def exercise(self, root, api):
+        serial = "20260824071224-1"
+        moment = datetime.fromisoformat("2026-08-24 07:12:38")
+        product = dict(prdt_sn=serial, start_dt=moment, end_dt=moment, result="NG", is_img_del="N")
+        rows = [dict(point_cd=code,ins_cd="INS001",p_result=result,insp_dt=moment,
+                     result_img_name=f"{code}.jpg",result_img_path=str(root),yolo_ng_reason="surface")
+                for code,result in [("PI001","Y"),("PI002","N")]]
+        self.assertEqual(api.request("POST","/api/vision-ingest/inspections","{}",key="wrong")[0], 401)
+        photos = {}
+        for number,color in [(1,"green"),(2,"red")]:
+            buffer = io.BytesIO()
+            Image.new("RGB",(12,12),color=color).save(buffer,format="JPEG")
+            photos[number] = buffer.getvalue()
+        (root / "PI001.jpg").write_bytes(photos[1])
+        state = sender.open_state(":memory:")
+        self.addCleanup(state.close)
+        client = sender.Api(f"https://127.0.0.1:{api.port}", "test-key")
+        self.addCleanup(client.session.close)
+        self.assertFalse(sender.transfer(product,rows,state,client,root))
+        self.assertEqual(db.query("SELECT COUNT(*) n FROM t_vision_image")[0]["n"],1)
+        (root / "PI002.jpg").write_bytes(photos[2])
+        self.assertTrue(sender.transfer(product,rows,state,client,root))
+        state.execute("DELETE FROM sent")
+        state.commit()
+        self.assertTrue(sender.transfer(product,rows,state,client,root))
+        for table,count in [("t_lot",1),("t_vision_inspection",2),("t_vision_inspection_detail",2),("t_vision_image",2)]:
+            self.assertEqual(db.query(f"SELECT COUNT(*) n FROM {table}")[0]["n"],count)
+        status, response = api.request("GET","/api/vision?date=2026-08-24")
+        self.assertEqual(status,200,response)
+        cards = json.loads(response)["cards"]
+        self.assertEqual([(c["partNo"],c["result"]) for c in cards],[(1,"OK"),(2,"NG")])
+        for c in cards:
+            self.assertEqual(api.request("GET",f"/api/vision/images/{c['imageId']}"),(200,photos[c["partNo"]]))
+        conflict = sender.payload(product, rows)
+        conflict["points"][1]["ins_cd"]="OTHER"
+        self.assertEqual(api.request("POST","/api/vision-ingest/inspections",json.dumps(conflict))[0],409)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

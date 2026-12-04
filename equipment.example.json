@@ -1,0 +1,29 @@
+{
+  "recipe_effective_from": "YYYY-MM-DD",
+  "weld_type": {
+    "PI001": "실제 공법",
+    "PI002": "실제 공법"
+  },
+  "machines": {
+    "WELD-001": {
+      "model_name": "실제 모델",
+      "manufacturer": "실제 제조사",
+      "install_date": "YYYY-MM-DD"
+    },
+    "WELD-002": {
+      "model_name": "실제 모델",
+      "manufacturer": "실제 제조사",
+      "install_date": "YYYY-MM-DD"
+    },
+    "CAM-PI001": {
+      "model_name": "실제 모델",
+      "manufacturer": "실제 제조사",
+      "install_date": "YYYY-MM-DD"
+    },
+    "CAM-PI002": {
+      "model_name": "실제 모델",
+      "manufacturer": "실제 제조사",
+      "install_date": "YYYY-MM-DD"
+    }
+  }
+}
