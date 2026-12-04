@@ -51,8 +51,11 @@ def setup(equipment):
                     {"machine_name":code,"station_id":stations[station],"machine_type":kind,
                      "model_name":info["model_name"],"manufacturer":info["manufacturer"],
                      "install_date":date.fromisoformat(info["install_date"]).isoformat()})
+            spec = equipment["machines"][welder]
+            weld_machine = ensure(conn, "m_weld_machine", "weld_machine_id", {"machine_id":machines[welder]},
+                {key:spec[key] for key in ("electrode_type","tip_type","tip_change_cycle","tip_dress_cycle")})
             ensure(conn,"m_weld_point","weld_point_id",
-                {"weld_point_code":point,"weld_machine_id":machines[welder],"sequence_no":sequence},
+                {"weld_point_code":point,"weld_machine_id":weld_machine,"sequence_no":sequence},
                 {"vision_machine_id":machines[camera],"weld_type":equipment["weld_type"][point]})
 
 

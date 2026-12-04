@@ -168,6 +168,9 @@ class Flow(unittest.TestCase):
                 equip = {"recipe_effective_from":"2026-01-01","weld_type":{"PI001":"TEST","PI002":"TEST"},
                          "machines":{code:{"manufacturer":"TEST","model_name":"TEST","install_date":"2026-01-01"}
                                      for code in ("CAM-PI001","CAM-PI002","WELD-001","WELD-002")}}
+                for welder in ("WELD-001","WELD-002"):
+                    equip["machines"][welder].update(electrode_type="TEST",tip_type="TEST",
+                                                      tip_change_cycle=100,tip_dress_cycle=10)
                 setup(equip)
                 setup(equip)
                 with socket.socket() as sock:

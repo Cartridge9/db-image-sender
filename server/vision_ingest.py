@@ -101,7 +101,8 @@ def inspection(item: Inspection):
             camera, welder = POINTS[p.code]
             rows = conn.execute("""SELECT c.machine_id,w.weld_point_id FROM m_weld_point w
                 JOIN m_machine c ON c.machine_id=w.vision_machine_id
-                JOIN m_machine m ON m.machine_id=w.weld_machine_id
+                JOIN m_weld_machine wm ON wm.weld_machine_id=w.weld_machine_id
+                JOIN m_machine m ON m.machine_id=wm.machine_id
                 WHERE c.machine_code=? AND w.weld_point_code=? AND m.machine_code=?""",
                 (camera, p.code, welder)).fetchall()
             if len(rows) != 1:
