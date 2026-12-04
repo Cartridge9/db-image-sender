@@ -6,35 +6,46 @@ import logging
 import os
 import sqlite3
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from local_settings import load_settings, require_setting
 
 
-def batches(conn, serial=None):
+def batches(conn, serial=None, *, after="", through=None, keys=None, include_pending=False, one_page=False):
     """Read complete products per page, including products with no eligible point rows."""
     from itertools import groupby
-    after = ""
     while True:
-        condition = "prdt_sn=%s" if serial is not None else "prdt_sn>%s"
+        if keys is not None:
+            if not keys:
+                return
+            condition = "prdt_sn IN (" + ",".join(["%s"] * len(keys)) + ")"
+            params = list(keys)
+        else:
+            condition = "prdt_sn=%s" if serial is not None else "prdt_sn>%s"
+            params = [serial if serial is not None else after]
+        if through is not None:
+            condition += " AND prdt_sn<=%s"
+            params.append(through)
+        verdict = "(result IN ('OK','NG') OR result IS NULL)" if include_pending else "result IN ('OK','NG')"
         with conn.cursor() as cur:
             cur.execute(f"""SELECT p.*,r.point_cd,r.ins_cd,r.p_result,r.yolo_ng_reason,r.insp_dt,
                        r.result_img_path,r.result_img_name
                 FROM (SELECT prdt_sn,start_dt,end_dt,result,is_img_del FROM t_prdt_result
-                      WHERE {condition} AND result IN ('OK','NG')
+                      WHERE {condition} AND {verdict}
                         AND COALESCE(isVisible,'Y') <> 'N' AND COALESCE(is_test_mode,'N') <> 'Y'
                       ORDER BY prdt_sn LIMIT 500) p
                 LEFT JOIN t_point_result r ON r.prdt_sn=p.prdt_sn
                       AND r.point_cd IN ('PI001','PI002') AND COALESCE(r.is_test_mode,'N') <> 'Y'
-                ORDER BY p.prdt_sn,r.point_cd,r.ins_cd""", (serial if serial is not None else after,))
+                ORDER BY p.prdt_sn,r.point_cd,r.ins_cd""", tuple(params))
             rows = cur.fetchall()
         if not rows:
             return
         for after, grouped in groupby(rows, key=lambda r: r["prdt_sn"]):
             points = list(grouped)
             yield points[0], [p for p in points if p["point_cd"] is not None]
-        if serial is not None:
+        if serial is not None or keys is not None or one_page:
             return
 
 
@@ -78,6 +89,13 @@ def open_state(path):
     state.execute("""CREATE TABLE IF NOT EXISTS sent (
         destination TEXT, serial TEXT, fingerprint TEXT NOT NULL, details TEXT NOT NULL,
         uploaded TEXT NOT NULL, PRIMARY KEY(destination,serial))""")
+    state.execute("""CREATE TABLE IF NOT EXISTS poll_schedule (
+        destination TEXT PRIMARY KEY, newest TEXT NOT NULL, history_after TEXT NOT NULL DEFAULT '',
+        history_end TEXT, completed_day TEXT)""")
+    state.execute("""CREATE TABLE IF NOT EXISTS poll_pending (
+        destination TEXT NOT NULL, serial TEXT NOT NULL, checked REAL NOT NULL,
+        PRIMARY KEY(destination,serial))""")
+    state.execute("CREATE INDEX IF NOT EXISTS poll_pending_due ON poll_pending(destination,checked)")
     return state
 
 
@@ -127,6 +145,86 @@ def transfer(product, rows, state, api, root):
     return complete
 
 
+def watch_cycle(conn, state, api, root, today=None):
+    today = today or date.today().isoformat()
+    dest = api.base
+    schedule = state.execute("SELECT newest,history_after,history_end,completed_day FROM poll_schedule WHERE destination=?",
+                             (dest,)).fetchone()
+    if schedule is None:
+        with conn.cursor() as cur:
+            cur.execute("SELECT MAX(prdt_sn) AS newest FROM t_prdt_result", ())
+            newest = cur.fetchall()[0]["newest"] or ""
+        with state:
+            state.execute("INSERT INTO poll_schedule(destination,newest,history_end) VALUES (?,?,?)",
+                          (dest, newest, newest))
+        history_after, history_end, completed_day = "", newest, None
+    else:
+        newest, history_after, history_end, completed_day = schedule
+    cycle_start = time.time()
+
+    def handle(product, rows):
+        serial = product["prdt_sn"]
+        done = False
+        if product["result"] is not None:
+            try:
+                done = transfer(product, rows, state, api, root)
+            except Exception:
+                logging.exception("%s 전송 보류", serial)
+        with state:
+            if done:
+                state.execute("DELETE FROM poll_pending WHERE destination=? AND serial=?", (dest, serial))
+            else:
+                state.execute("INSERT OR REPLACE INTO poll_pending VALUES (?,?,?)", (dest, serial, time.time()))
+
+    # Save progress only after sending or recording a durable retry.
+    for product, rows in batches(conn, after=newest, include_pending=True):
+        handle(product, rows)
+        newest = product["prdt_sn"]
+        with state:
+            state.execute("UPDATE poll_schedule SET newest=? WHERE destination=?", (newest, dest))
+
+    retry_deadline = time.monotonic() + 10
+    while time.monotonic() < retry_deadline:
+        keys = [r[0] for r in state.execute("""SELECT serial FROM poll_pending
+            WHERE destination=? AND checked<? ORDER BY checked,serial LIMIT 500""", (dest, cycle_start))]
+        if not keys:
+            break
+        unseen = set(keys)
+        for product, rows in batches(conn, keys=keys, include_pending=True):
+            unseen.remove(product["prdt_sn"])
+            handle(product, rows)
+            if time.monotonic() >= retry_deadline:
+                break
+        else:
+            # Deleted or excluded at the source since the last poll.
+            with state:
+                state.executemany("DELETE FROM poll_pending WHERE destination=? AND serial=?",
+                                  [(dest, serial) for serial in unseen])
+
+    if history_end is None:
+        if completed_day == today:
+            return
+        history_after, history_end = "", newest
+        with state:
+            state.execute("UPDATE poll_schedule SET history_after='',history_end=? WHERE destination=?",
+                          (history_end, dest))
+    # Yield regularly during the initial backfill and daily reconciliation.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        previous = history_after
+        for product, rows in batches(conn, after=history_after, through=history_end, include_pending=True, one_page=True):
+            handle(product, rows)
+            history_after = product["prdt_sn"]
+            if time.monotonic() >= deadline:
+                break
+        with state:
+            if previous == history_after:
+                state.execute("UPDATE poll_schedule SET history_end=NULL,completed_day=? WHERE destination=?",
+                              (today, dest))
+                return
+            state.execute("UPDATE poll_schedule SET history_after=? WHERE destination=?", (history_after, dest))
+
+
 def run(args):
     import pymysql
     load_settings()
@@ -144,14 +242,17 @@ def run(args):
                          charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor, autocommit=True,
                          connect_timeout=10, read_timeout=60) as conn:
                     found = False
-                    for product, rows in batches(conn, args.serial):
-                        found = True
-                        try:
-                            if not transfer(product, rows, state, api, root):
+                    if args.watch:
+                        watch_cycle(conn, state, api, root)
+                    else:
+                        for product, rows in batches(conn, args.serial):
+                            found = True
+                            try:
+                                if not transfer(product, rows, state, api, root):
+                                    errors += 1
+                            except Exception:
+                                logging.exception("%s 전송 보류", product["prdt_sn"])
                                 errors += 1
-                        except Exception:
-                            logging.exception("%s 전송 보류", product["prdt_sn"])
-                            errors += 1
                     if args.serial and not found:
                         logging.info("%s 미등록·미확정 또는 제외 대상", args.serial)
             except Exception:

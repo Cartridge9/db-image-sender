@@ -17,6 +17,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 WEB = Path(os.environ["AQIS_WEB_PROJECT"])
@@ -123,6 +124,38 @@ class Flow(unittest.TestCase):
             self.assertEqual(list(sender.batches(Source(), "A")), [])
             source.execute("UPDATE t_prdt_result SET result='OK' WHERE prdt_sn='A'")
             self.assertEqual(next(sender.batches(Source(), "A"))[0]["prdt_sn"], "A")
+
+            # D waits for its image. E is discovered pending and finalizes the next tick.
+            with tempfile.TemporaryDirectory() as folder:
+                ledger = Path(folder) / "watch.sqlite3"
+                api = SimpleNamespace(base="test")
+                calls = []
+                waiting_for_photo = {"D"}
+                def receive(product, rows, state, api, root):
+                    calls.append(product["prdt_sn"])
+                    if product["prdt_sn"] in waiting_for_photo:
+                        waiting_for_photo.remove(product["prdt_sn"])
+                        return False
+                    return True
+
+                def tick(day):
+                    calls.clear()
+                    with closing(sender.open_state(ledger)) as state:
+                        sender.watch_cycle(Source(), state, api, Path(folder), day)
+                    return list(calls)
+
+                with patch.object(sender, "transfer", side_effect=receive):
+                    self.assertEqual(tick("2026-12-04"), ["A", "D"])
+                    source.execute("INSERT INTO t_prdt_result VALUES ('E',1,2,NULL,'N','Y','N')")
+                    source.execute("INSERT INTO t_prdt_result VALUES ('F',1,2,'OK','N','Y','N')")
+                    self.assertEqual(tick("2026-12-04"), ["F","D"])
+                    source.execute("UPDATE t_prdt_result SET result='NG' WHERE prdt_sn='E'")
+                    source.execute("INSERT INTO t_prdt_result VALUES ('AA',1,2,'OK','N','Y','N')")
+                    self.assertIn("E", tick("2026-12-04"))
+                    self.assertNotIn("AA", calls)
+                    self.assertEqual(tick("2026-12-04"), [])
+                    self.assertEqual(set(tick("2026-12-05")), {"A","AA","D","E","F"})
+                    self.assertEqual(tick("2026-12-05"), [])
 
     def test_late_image_replay_and_dashboard(self):
         with tempfile.TemporaryDirectory() as tmp:
