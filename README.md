@@ -1,5 +1,7 @@
 # AQIS 비전검사 전송기
 
+처음 설치하거나 검사 한 건을 보내려면 [Windows 사용자 설명서](USER_GUIDE.md)를 참고하세요.
+
 원본 PC에서 MySQL의 확정된 검사 결과를 HTTPS로 보낸다. 웹 서버는 SQL Server에 검사 결과를 기록하고 결과 JPG를 `data/vision_images/aqis` 아래에 보관한다.
 
 ## 웹 서버 최초 설정
