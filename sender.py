@@ -72,8 +72,9 @@ def payload(product, rows):
 class Api:
     def __init__(self, url, key):
         import requests
-        if urlsplit(url).scheme != "https":
-            raise ValueError("VISION_API_URL must use HTTPS")
+        address = urlsplit(url)
+        if address.scheme not in ("http", "https") or not address.hostname:
+            raise ValueError("VISION_API_URL에 http:// 또는 https://로 시작하는 서버 주소를 입력하세요.")
         self.base = url.rstrip("/") + "/api/vision-ingest"
         self.session = requests.Session()
         self.session.headers["X-API-Key"] = key

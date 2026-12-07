@@ -2,7 +2,7 @@
 
 처음 설치하거나 검사 한 건을 보내려면 [Windows 사용자 설명서](USER_GUIDE.md)를 참고하세요.
 
-원본 PC에서 MySQL의 확정된 검사 결과를 HTTPS로 보낸다. 웹 서버는 SQL Server에 검사 결과를 기록하고 결과 JPG를 `data/vision_images/aqis` 아래에 보관한다.
+원본 PC에서 MySQL의 확정된 검사 결과를 웹 서버로 보낸다. 웹 서버는 SQL Server에 검사 결과를 기록하고 결과 JPG를 `data/vision_images/aqis` 아래에 보관한다.
 
 ## 웹 서버 최초 설정
 
@@ -29,7 +29,7 @@ py -m venv .venv
 |---|---|
 | AQIS_HOST, AQIS_PORT | MySQL 호스트와 포트. 기본 포트는 3306 |
 | AQIS_USER, AQIS_PASSWORD | aqis_vms의 두 원본 테이블을 조회할 계정 |
-| VISION_API_URL | 웹 서버의 HTTPS 기본 주소. 예시 `https://vision.example.internal` |
+| VISION_API_URL | 웹 서버의 HTTP 또는 HTTPS 기본 주소. 포트까지 포함한 예시 `http://vision.example.internal:8000` |
 | VISION_INGEST_KEY | 서버에 설정한 전용 API 키 |
 | AQIS_IMAGE_ROOT | 원본 JPG를 허용할 루트. 기본 `D:\AQIS_VMS\DATA` |
 | REQUESTS_CA_BUNDLE | 사내 인증기관 사용 시 해당 CA PEM 파일 경로 |
