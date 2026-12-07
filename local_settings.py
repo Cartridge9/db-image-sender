@@ -1,8 +1,10 @@
 import os
+import sys
 from pathlib import Path
 
 
-SETTINGS_FILE = Path(__file__).with_name(".env")
+APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+SETTINGS_FILE = APP_DIR / ".env"
 
 
 def load_settings(path=SETTINGS_FILE):

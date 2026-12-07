@@ -3,3 +3,6 @@ __pycache__/
 *.sqlite3*
 .env
 equipment.local.json
+build/
+dist/
+AQIS-Sender.spec

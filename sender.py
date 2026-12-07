@@ -6,11 +6,12 @@ import logging
 import os
 import sqlite3
 import time
+import sys
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from local_settings import load_settings, require_setting
+from local_settings import APP_DIR, load_settings, require_setting
 
 
 def batches(conn, serial=None, *, after="", through=None, keys=None, include_pending=False, one_page=False):
@@ -266,13 +267,56 @@ def run(args):
         state.close()
 
 
+MENU = """AQIS 비전검사 전송기
+  1  한 건 전송 · 검사번호 입력
+  2  자동 전송 · 기존 데이터도 포함, Ctrl+C로 중지
+  3  전체 전송 · 한 번 처리 후 종료
+  help  사용 방법       0  종료"""
+
+
+def menu():
+    print(MENU)
+    while True:
+        choice = input("\n번호 또는 help 입력 > ").strip().lower()
+        if choice in ("0", "exit", "quit"):
+            return 0
+        if choice in ("help", "?", "도움말"):
+            print("받은 .env를 실행 파일 옆에 두고, 처음에는 1번으로 사진 한 건을 확인하세요.")
+            print(MENU)
+            continue
+        if choice not in ("1", "2", "3"):
+            print("1, 2, 3, help 또는 0을 입력하세요.")
+            continue
+        serial = input("검사번호 > ").strip() if choice == "1" else None
+        if choice == "1" and not serial:
+            continue
+        if choice != "1" and input("기존 검사도 전송합니다. 시작하려면 Y 입력 > ").strip().upper() != "Y":
+            continue
+        try:
+            status = run(argparse.Namespace(serial=serial, watch=choice=="2", once=choice=="3",
+                                            state=APP_DIR / "transfer.sqlite3"))
+            print("처리 종료. 위의 조회·등록 메시지를 확인하세요." if not status else "미완료 건이 있습니다. 위 메시지를 확인하세요.")
+        except (SystemExit, ValueError, OSError, sqlite3.Error) as exc:
+            print(f"설정 및 실행 위치를 확인하세요. {exc}")
+        except KeyboardInterrupt:
+            print("전송을 중지했습니다.")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if not sys.argv[1:]:
+        try:
+            raise SystemExit(menu())
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit(0)
+    parser = argparse.ArgumentParser(description=MENU, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--serial")
     mode.add_argument("--once", action="store_true")
     mode.add_argument("--watch", action="store_true")
-    parser.add_argument("--state", type=Path, default=Path(__file__).with_name("transfer.sqlite3"))
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser.add_argument("--state", type=Path, default=APP_DIR / "transfer.sqlite3")
+    if sys.argv[1:] == ["help"]:
+        parser.print_help()
+        raise SystemExit(0)
     raise SystemExit(run(parser.parse_args()))
 

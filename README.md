@@ -14,6 +14,8 @@
 
 ## 이미지 원본 PC 설정
 
+일반 사용자는 [Windows 배포 페이지](https://github.com/Cartridge9/db-image-sender/releases/latest)에서 `AQIS-Sender.exe`를 받아 담당자가 제공한 `.env`와 같은 폴더에 두고 더블클릭한다. 기본 메뉴에서 번호 또는 `help`를 입력한다. 아래 Python 설치 절차는 소스 실행용이다.
+
 Python 3.10 이상에서 다음 명령으로 설치한다.
 
 ```powershell
@@ -53,6 +55,8 @@ py -m venv .venv
 - 두 요청에 `X-API-Key`를 사용한다. 기존 화면의 이미지 GET 주소와 로그인 방식은 유지된다.
 
 ## 로컬 검증
+
+Windows 배포 파일을 다시 만들 때는 전송기 가상환경에서 `python -m pip install pyinstaller` 후 `python -m PyInstaller --onefile --console --name AQIS-Sender sender.py`를 실행한다. 배포 파일은 dist 폴더에 생성된다.
 
 전송기 폴더의 PowerShell에서 아래 명령을 실행한다. 웹 프로젝트 가상환경과 전송기 가상환경의 패키지를 함께 사용한다. 임시 SQLite와 127.0.0.1 전용 HTTPS 서버에서 실제 전송 클라이언트로 검사 등록, 중복 처리, 지연 도착, 포인트별 JPG 바이트 일치를 확인한다. 테스트 인증서는 임시 폴더에서만 사용한다.
 
