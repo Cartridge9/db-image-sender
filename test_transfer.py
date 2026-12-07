@@ -168,11 +168,13 @@ class Flow(unittest.TestCase):
                 equip = {"recipe_effective_from":"2026-01-01","weld_type":{"PI001":"TEST","PI002":"TEST"},
                          "machines":{code:{"manufacturer":"TEST","model_name":"TEST","install_date":"2026-01-01"}
                                      for code in ("CAM-PI001","CAM-PI002","WELD-001")}}
-                equip["machines"]["WELD-001"].update(electrode_type="TEST",tip_type="TEST",
+                equip["machines"]["WELD-001"].update(machine_name="LX3-QTR-LWR-WELD-001",electrode_type="TEST",tip_type="TEST",
                                                      tip_change_cycle=100,tip_dress_cycle=10)
                 setup(equip)
                 setup(equip)
                 self.assertEqual(db.query("SELECT COUNT(*) n FROM m_weld_machine")[0]["n"], 1)
+                self.assertEqual(db.query("SELECT machine_name FROM m_machine WHERE machine_code='WELD-001'")[0]["machine_name"],
+                                 "LX3-QTR-LWR-WELD-001")
                 pairs = db.query("""SELECT w.weld_point_code, m.machine_code AS welder, c.machine_code AS camera
                     FROM m_weld_point w JOIN m_weld_machine s ON s.weld_machine_id=w.weld_machine_id
                     JOIN m_machine m ON m.machine_id=s.machine_id JOIN m_machine c ON c.machine_id=w.vision_machine_id

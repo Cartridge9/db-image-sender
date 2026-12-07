@@ -48,7 +48,7 @@ def setup(equipment):
             for code, station, kind in [(camera,"VISION","VISION"),(welder,"WELD","WELDER")]:
                 info = equipment["machines"][code]
                 machines[code] = ensure(conn,"m_machine","machine_id",{"machine_code":code},
-                    {"machine_name":code,"station_id":stations[station],"machine_type":kind,
+                    {"machine_name":info.get("machine_name", code),"station_id":stations[station],"machine_type":kind,
                      "model_name":info["model_name"],"manufacturer":info["manufacturer"],
                      "install_date":date.fromisoformat(info["install_date"]).isoformat()})
             spec = equipment["machines"][welder]

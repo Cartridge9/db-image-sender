@@ -6,6 +6,7 @@
   },
   "machines": {
     "WELD-001": {
+      "machine_name": "LX3-QTR-LWR-WELD-001",
       "electrode_type": "실제 전극 종류",
       "tip_type": "실제 팁 종류",
       "tip_change_cycle": null,
