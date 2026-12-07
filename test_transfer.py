@@ -167,12 +167,18 @@ class Flow(unittest.TestCase):
                  patch.object(vision, "IMAGE_DIR", images), patch.object(vision_ingest, "IMAGE_DIR", images):
                 equip = {"recipe_effective_from":"2026-01-01","weld_type":{"PI001":"TEST","PI002":"TEST"},
                          "machines":{code:{"manufacturer":"TEST","model_name":"TEST","install_date":"2026-01-01"}
-                                     for code in ("CAM-PI001","CAM-PI002","WELD-001","WELD-002")}}
-                for welder in ("WELD-001","WELD-002"):
-                    equip["machines"][welder].update(electrode_type="TEST",tip_type="TEST",
-                                                      tip_change_cycle=100,tip_dress_cycle=10)
+                                     for code in ("CAM-PI001","CAM-PI002","WELD-001")}}
+                equip["machines"]["WELD-001"].update(electrode_type="TEST",tip_type="TEST",
+                                                     tip_change_cycle=100,tip_dress_cycle=10)
                 setup(equip)
                 setup(equip)
+                self.assertEqual(db.query("SELECT COUNT(*) n FROM m_weld_machine")[0]["n"], 1)
+                pairs = db.query("""SELECT w.weld_point_code, m.machine_code AS welder, c.machine_code AS camera
+                    FROM m_weld_point w JOIN m_weld_machine s ON s.weld_machine_id=w.weld_machine_id
+                    JOIN m_machine m ON m.machine_id=s.machine_id JOIN m_machine c ON c.machine_id=w.vision_machine_id
+                    ORDER BY w.weld_point_code""")
+                self.assertEqual([(p["weld_point_code"],p["welder"],p["camera"]) for p in pairs],
+                                 [("PI001","WELD-001","CAM-PI001"),("PI002","WELD-001","CAM-PI002")])
                 with socket.socket() as sock:
                     sock.bind(("127.0.0.1", 0))
                     pem, private = local_certificate(root)

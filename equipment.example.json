@@ -14,15 +14,6 @@
       "manufacturer": "실제 제조사",
       "install_date": "YYYY-MM-DD"
     },
-    "WELD-002": {
-      "electrode_type": "실제 전극 종류",
-      "tip_type": "실제 팁 종류",
-      "tip_change_cycle": null,
-      "tip_dress_cycle": null,
-      "model_name": "실제 모델",
-      "manufacturer": "실제 제조사",
-      "install_date": "YYYY-MM-DD"
-    },
     "CAM-PI001": {
       "model_name": "실제 모델",
       "manufacturer": "실제 제조사",

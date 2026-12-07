@@ -6,7 +6,7 @@
 
 1. 웹 프로젝트의 기존 SQL Server 스키마가 설치되어 있어야 한다. 변경된 웹 프로젝트를 배포하거나 이 저장소의 PowerShell에서 `./install_backend.ps1 -Project '웹 프로젝트 경로'`를 실행한다. 이 스크립트는 수신 라우터와 초기 설정 모듈을 복사하고 main.py에 등록한다.
 2. 웹 서버의 기존 환경 설정에서 `DB_BACKEND=mssql`과 기존 `MSSQL_*` 연결값을 설정한다. `VISION_INGEST_KEY`에 무작위 비밀 키를 지정하고 같은 키를 전송 계정 환경에 설정한다.
-3. `equipment.example.json`을 `equipment.local.json`으로 복사하고 네 설비의 실제 모델·제조사·설치일, 두 포인트의 용접 공법, 레시피 적용 시작일을 입력한다. 각 용접기의 전극·팁 종류와 팁 교환·드레싱 주기(타점 수)도 입력한다. 용접 포인트는 이 전용 설비 정보의 ID를 참조한다.
+3. `equipment.example.json`을 `equipment.local.json`으로 복사하고 용접기 한 대와 카메라 두 대의 모델·제조사·설치일, 포인트별 용접 공법, 레시피 적용 시작일을 입력한다. PI001과 PI002는 WELD-001을 공유하며 각각 CAM-PI001, CAM-PI002로 검사한다. 전극·팁 종류와 팁 교환·드레싱 주기(타점 수)는 WELD-001에 한 번 입력한다.
 4. 웹 프로젝트 폴더에서 웹 서버 가상환경의 Python으로 `python -m backend.setup_vision "equipment.local.json의 전체 경로"`를 실행한다. 첫 설정에는 테이블 생성 및 변경 권한이 필요하다. 설정기는 트랜잭션 안에서 기준정보를 등록하고 원본 키 대응표를 생성하며 MySQL의 최대 255자 불량 사유를 보존하도록 상세 테이블의 defect_type을 nvarchar(255)로 확장한다. 운영 DB 변경은 백업과 적용 시점을 정해 수행한다.
 5. 웹 서버를 재시작한다. 웹 서비스 계정에는 `data/vision_images` 쓰기 권한이 필요하다. HTTPS 프록시는 수신 경로의 POST/PUT와 사진 본문을 허용해야 한다. 사진 한 장의 기본 한도는 32 MiB다.
 

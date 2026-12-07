@@ -25,7 +25,7 @@ def authenticate(x_api_key: str = Header(default="")):
 
 
 router = APIRouter(prefix="/api/vision-ingest", dependencies=[Depends(authenticate)])
-POINTS = {"PI001": ("CAM-PI001", "WELD-001"), "PI002": ("CAM-PI002", "WELD-002")}
+POINTS = {"PI001": ("CAM-PI001", "WELD-001"), "PI002": ("CAM-PI002", "WELD-001")}
 
 
 class Point(BaseModel):
