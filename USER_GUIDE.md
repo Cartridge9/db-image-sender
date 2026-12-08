@@ -55,4 +55,4 @@ PowerShell에서 실행 파일 폴더를 열고 다음 명령을 사용할 수 �
 3. 웹 API를 재시작합니다. 원본 PC에서는 기존 전송기 폴더의 EXE만 새 파일로 교체합니다. 기존 설정 파일과 전송 이력 파일은 그대로 둡니다.
 4. 처음 전송하는 검사번호로 1건 전송합니다. 웹 서버의 `data/vision_images/aqis/검사시작일/검사번호/Result/`에 원본 이름으로 두 사진이 생기고 웹에서 열리면 자동 전송을 다시 시작합니다. 이미 등록된 사진은 기존 경로로 계속 조회합니다.
 
-기존 테스트 파일을 정리하려면 웹 서버에서 프로젝트 폴더를 열고 웹 API와 같은 Python 환경 및 DB 설정으로 `python -m backend.cleanup_test_images`를 실행합니다. 대상은 최초 테스트 파일 `aqis/1/1002.jpg`와 `aqis/1/1003.jpg`입니다. `referenced - kept`는 웹에서 사용 중인 파일입니다. `unreferenced - eligible`로 나온 파일을 삭제하려면 `python -m backend.cleanup_test_images --apply`를 실행합니다. 실행 시 참조 여부를 다시 확인합니다.
+기존 테스트 파일을 정리하려면 웹 서버에서 프로젝트 폴더를 열고 웹 API와 같은 Python 환경 및 DB 설정으로 `python -m backend.cleanup_test_images`를 실행합니다. 대상은 `aqis/1/`에 저장된 테스트 사진 `1002.jpg`, `1003.jpg`, `1004.jpg`, `1005.jpg`입니다. `referenced - kept`는 웹에서 사용 중인 파일입니다. `unreferenced - eligible`로 나온 파일을 삭제하려면 `python -m backend.cleanup_test_images --apply`를 실행합니다. 실행 시 참조 여부를 다시 확인합니다.

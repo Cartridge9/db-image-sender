@@ -1,4 +1,4 @@
-"""Check the two original pilot image files on the web server."""
+"""Check legacy files from both imports of the AQIS pilot inspection."""
 import argparse
 from pathlib import Path
 
@@ -13,7 +13,7 @@ def main():
     with transaction() as conn:
         if db.BACKEND != "mssql" or conn.execute("SELECT DB_NAME()").fetchone()[0] != "HW_Q_DB":
             raise RuntimeError("Expected the web server's HW_Q_DB connection")
-        candidates = {IMAGE_DIR / "aqis" / "1" / f"{detail}.jpg" for detail in (1002, 1003)}
+        candidates = {IMAGE_DIR / "aqis" / "1" / f"{detail}.jpg" for detail in (1002, 1003, 1004, 1005)}
         referenced = set()
         for row in conn.execute("SELECT image_path FROM t_vision_image").fetchall():
             value = row[0]
