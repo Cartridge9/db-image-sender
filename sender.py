@@ -9,7 +9,7 @@ import time
 import sys
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from local_settings import APP_DIR, load_settings, require_setting
 
@@ -134,7 +134,8 @@ def transfer(product, rows, state, api, root):
             if not filename.is_relative_to(root):
                 raise ValueError("Image is outside AQIS_IMAGE_ROOT")
             with filename.open("rb") as image:
-                api.send("PUT", f"/details/{detail}/image", data=image, headers={"Content-Type": "image/jpeg"})
+                api.send("PUT", f"/details/{detail}/image", data=image,
+                         headers={"Content-Type": "image/jpeg", "X-AQIS-Filename": quote(name, safe="")})
         except (OSError, ValueError, RuntimeError) as error:
             logging.warning("%s %s 사진 대기: %s", serial, row["point_cd"], error)
             complete = False

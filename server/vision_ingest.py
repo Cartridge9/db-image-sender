@@ -4,8 +4,9 @@ import os
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from PIL import Image
@@ -135,7 +136,15 @@ def inspection(item: Inspection):
         return {"lot_id": lot_id, "details": details}
 
 
-def store_image(detail: int, temp: Path):
+def path_component(value):
+    if (not value or value in (".", "..") or value.endswith((" ", "."))
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in value)
+            or PureWindowsPath(value).is_reserved()):
+        raise HTTPException(422, "Invalid image path component")
+    return value
+
+
+def store_image(detail: int, temp: Path, filename=None):
     try:
         with Image.open(temp) as pic:
             if pic.format != "JPEG":
@@ -144,26 +153,46 @@ def store_image(detail: int, temp: Path):
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise HTTPException(422, "Invalid JPEG") from error
     with transaction() as conn:
-        row = conn.execute("""SELECT d.vision_inspection_id,a.captured_time FROM aqis_point_import a
-            JOIN t_vision_inspection_detail d ON d.detail_id=a.detail_id WHERE a.detail_id=?""", (detail,)).fetchone()
+        row = conn.execute("""SELECT d.vision_inspection_id,a.captured_time,a.prdt_sn,h.inspection_start_time
+            FROM aqis_point_import a JOIN t_vision_inspection_detail d ON d.detail_id=a.detail_id
+            JOIN t_vision_inspection h ON h.vision_inspection_id=d.vision_inspection_id
+            WHERE a.detail_id=?""", (detail,)).fetchone()
         if not row:
             raise HTTPException(404, "Unknown AQIS detail")
-        relative = f"aqis/{detail // 1000}/{detail}.jpg"
+        existing = conn.execute("""SELECT image_id,image_path FROM t_vision_image
+            WHERE detail_id=? AND image_type='OVERLAY'""", (detail,)).fetchall()
+        if len(existing) > 1:
+            raise HTTPException(409, "Multiple overlay images for detail")
+        if existing:
+            relative = existing[0][1]
+        elif filename is None:
+            relative = f"aqis/{detail // 1000}/{detail}.jpg"
+        else:
+            try:
+                name = path_component(unquote(filename, errors="strict"))
+            except UnicodeDecodeError as exc:
+                raise HTTPException(422, "Invalid filename encoding") from exc
+            serial = path_component(row[2])
+            day = datetime.fromisoformat(str(row[3])).date().isoformat()
+            relative = f"aqis/{day}/{serial}/Result/{name}"
+            if conn.execute("SELECT image_id FROM t_vision_image WHERE LOWER(image_path)=LOWER(?)",
+                            (relative,)).fetchone():
+                raise HTTPException(409, "Image path belongs to another record")
         target = IMAGE_DIR / relative
-        existing = conn.execute("SELECT image_id FROM t_vision_image WHERE detail_id=? AND image_type='OVERLAY' AND image_path=?",
-                                (detail, relative)).fetchone()
+        if not target.resolve().is_relative_to(IMAGE_DIR.resolve()):
+            raise HTTPException(409, "Image path outside storage")
         if existing and target.is_file():
-            return {"image_id": existing[0]}
+            return {"image_id": existing[0][0]}
         target.parent.mkdir(exist_ok=True, parents=True)
-        temp.replace(target)
-        image_id = existing[0] if existing else conn.execute("""INSERT INTO t_vision_image
+        image_id = existing[0][0] if existing else conn.execute("""INSERT INTO t_vision_image
             (vision_inspection_id,detail_id,image_type,image_path,captured_time) VALUES (?,?,'OVERLAY',?,?)""",
             (row[0], detail, relative, row[1])).lastrowid
+        temp.replace(target)
         return {"image_id": image_id}
 
 
 @router.put("/details/{detail}/image")
-async def upload(detail: int, request: Request):
+async def upload(detail: int, request: Request, x_aqis_filename: str | None = Header(default=None, max_length=600)):
     IMAGE_DIR.mkdir(exist_ok=True, parents=True)
     with tempfile.NamedTemporaryFile(dir=IMAGE_DIR, delete=False) as stream:
         temp = Path(stream.name)
@@ -175,7 +204,7 @@ async def upload(detail: int, request: Request):
                 if size > 32 * 1024 * 1024:
                     raise HTTPException(413, "JPEG exceeds 32 MiB")
                 stream.write(chunk)
-        return await run_in_threadpool(store_image, detail, temp)
+        return await run_in_threadpool(store_image, detail, temp, x_aqis_filename)
     finally:
         temp.unlink(missing_ok=True)
 

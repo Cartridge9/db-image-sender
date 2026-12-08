@@ -5,7 +5,7 @@ $entry = Join-Path $backend 'main.py'
 $content = [IO.File]::ReadAllText($entry)
 $anchor = 'app.include_router(auth.router)'
 if (-not $content.Contains($anchor)) { throw 'Unexpected backend/main.py structure' }
-foreach ($mapping in @(@('vision_ingest.py','routers/vision_ingest.py'), @('setup_vision.py','setup_vision.py'))) {
+foreach ($mapping in @(@('vision_ingest.py','routers/vision_ingest.py'), @('setup_vision.py','setup_vision.py'), @('cleanup_test_images.py','cleanup_test_images.py'))) {
     Copy-Item -LiteralPath (Join-Path "$PSScriptRoot/server" $mapping[0]) -Destination (Join-Path $backend $mapping[1])
 }
 if (-not $content.Contains('app.include_router(vision_ingest.router)')) {

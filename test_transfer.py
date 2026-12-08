@@ -236,6 +236,21 @@ class Flow(unittest.TestCase):
         self.assertEqual([(c["partNo"],c["result"]) for c in cards],[(1,"OK"),(2,"NG")])
         for c in cards:
             self.assertEqual(api.request("GET",f"/api/vision/images/{c['imageId']}"),(200,photos[c["partNo"]]))
+        paths = db.query("SELECT detail_id,image_path FROM t_vision_image ORDER BY detail_id")
+        folder = f"aqis/2026-08-24/{serial}/Result"
+        self.assertEqual([p["image_path"] for p in paths], [f"{folder}/PI001.jpg", f"{folder}/PI002.jpg"])
+        # Replay from an updated sender against a photo already stored by the old API.
+        detail = paths[0]["detail_id"]
+        legacy = f"aqis/{detail // 1000}/{detail}.jpg"
+        old_file = vision.IMAGE_DIR / legacy
+        old_file.parent.mkdir(parents=True, exist_ok=True)
+        (vision.IMAGE_DIR / paths[0]["image_path"]).rename(old_file)
+        db.execute("UPDATE t_vision_image SET image_path=? WHERE detail_id=?", (legacy, detail))
+        state.execute("DELETE FROM sent")
+        state.commit()
+        self.assertTrue(sender.transfer(product, rows, state, client, root))
+        self.assertEqual(db.query("SELECT COUNT(*) n FROM t_vision_image")[0]["n"], 2)
+        self.assertEqual(api.request("GET",f"/api/vision/images/{cards[0]['imageId']}"),(200,photos[1]))
         conflict = sender.payload(product, rows)
         conflict["points"][1]["ins_cd"]="OTHER"
         self.assertEqual(api.request("POST","/api/vision-ingest/inspections",json.dumps(conflict))[0],409)
