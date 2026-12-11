@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -32,7 +33,8 @@ def batches(conn, serial=None, *, after="", through=None, keys=None, include_pen
         verdict = "(result IN ('OK','NG') OR result IS NULL)" if include_pending else "result IN ('OK','NG')"
         with conn.cursor() as cur:
             cur.execute(f"""SELECT p.*,r.point_cd,r.ins_cd,r.p_result,r.yolo_ng_reason,r.insp_dt,
-                       r.result_img_path,r.result_img_name
+                       r.result_img_path,r.result_img_name,r.spc_ins_displacement_raw,
+                       r.spc_std_lsl,r.spc_std_usl,r.spc_ins_result,r.spc_ins_mode
                 FROM (SELECT prdt_sn,start_dt,end_dt,result,is_img_del FROM t_prdt_result
                       WHERE {condition} AND {verdict}
                         AND COALESCE(isVisible,'Y') <> 'N' AND COALESCE(is_test_mode,'N') <> 'Y'
@@ -56,15 +58,39 @@ def required_time(value, column):
     return value.isoformat(" ")
 
 
+def spc_payload(row):
+    def number(key):
+        value = row.get(key)
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
+
+    mode = row.get("spc_ins_mode")
+    message = (row.get("spc_ins_result") or "").strip()
+    return {
+        "raw_displacement": number("spc_ins_displacement_raw"),
+        "lower_limit": number("spc_std_lsl"),
+        "upper_limit": number("spc_std_usl"),
+        "result_text": message or None,
+        "mode": (str(mode).strip() or None) if mode is not None else None,
+    }
+
+
 def payload(product, rows):
     points = []
     for row in rows:
-        points.append({
+        point = {
             "code": row["point_cd"], "ins_cd": row["ins_cd"],
             "result": {"Y": "OK", "N": "NG"}[row["p_result"]],
             "captured": required_time(row["insp_dt"], "insp_dt"),
             "defect": row["yolo_ng_reason"] or None if row["p_result"] == "N" else None,
-        })
+        }
+        spc = spc_payload(row)
+        if any(value is not None for value in spc.values()):
+            point["spc"] = spc
+        points.append(point)
     return {"serial": product["prdt_sn"], "start": required_time(product["start_dt"], "start_dt"),
             "end": required_time(product["end_dt"], "end_dt"), "result": product["result"], "points": points}
 
@@ -111,7 +137,10 @@ def transfer(product, rows, state, api, root):
         details = json.loads(old[1])
         uploaded = set(json.loads(old[2]))
     else:
-        details = api.send("POST", "/inspections", json=data)["details"]
+        response = api.send("POST", "/inspections", json=data)
+        if any("spc" in point for point in data["points"]) and response.get("spc_saved") is not True:
+            raise RuntimeError("QMS 서버가 SPC 저장을 확인하지 않았습니다. QMS API 업데이트를 확인하세요.")
+        details = response["details"]
         uploaded = set(json.loads(old[2])) if old else set()
         state.execute("INSERT OR REPLACE INTO sent VALUES (?,?,?,?,?)",
                       (api.base, serial, fingerprint, json.dumps(details), json.dumps(sorted(uploaded))))

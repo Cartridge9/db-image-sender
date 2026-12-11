@@ -78,7 +78,8 @@ def create_test_db(path):
                 if "IDENTITY" in decl:
                     columns.append(f"{name} INTEGER PRIMARY KEY")
                     continue
-                text = name + (" INTEGER" if decl.startswith("INT") else " TEXT")
+                types = {"INT": "INTEGER", "FLOAT": "REAL"}
+                text = f"{name} {types.get(decl.split()[0], 'TEXT')}"
                 if "NOT NULL" in decl:
                     text += " NOT NULL"
                 if " DEFAULT " in decl:
@@ -86,6 +87,7 @@ def create_test_db(path):
                     text += " DEFAULT " + ("'" + default[1] + "'" if default else "CURRENT_TIMESTAMP")
                 columns.append(text)
             con.execute(f"CREATE TABLE {table} ({','.join(columns)})")
+        con.execute("ALTER TABLE t_alarm_event ADD cleared_time TEXT")
         con.execute("CREATE UNIQUE INDEX detail_point ON t_vision_inspection_detail(vision_inspection_id,weld_point_id)")
         con.execute("CREATE UNIQUE INDEX lot_no_idx ON t_lot(lot_no)")
 
@@ -97,13 +99,14 @@ class Flow(unittest.TestCase):
             source.executescript("""
                 CREATE TABLE t_prdt_result(prdt_sn,start_dt,end_dt,result,is_img_del,isVisible,is_test_mode);
                 CREATE TABLE t_point_result(prdt_sn,point_cd,ins_cd,p_result,yolo_ng_reason,insp_dt,
-                    result_img_path,result_img_name,is_test_mode);
+                    result_img_path,result_img_name,is_test_mode,spc_ins_displacement_raw,
+                    spc_std_lsl,spc_std_usl,spc_ins_result,spc_ins_mode);
                 INSERT INTO t_prdt_result VALUES
                     ('A',1,2,NULL,'N','Y','N'), ('B',1,2,'OK','N','N','N'),
                     ('C',1,2,'OK','N','Y','Y'), ('D',1,2,'NG','Y','Y','N');
                 INSERT INTO t_point_result VALUES
-                    ('D','PI001','INS001','N',NULL,2,NULL,NULL,'N'),
-                    ('D','PI002','INS001','Y',NULL,2,NULL,NULL,'Y');""")
+                    ('D','PI001','INS001','N',NULL,2,NULL,NULL,'N',-99,-2,2,'LASER NOT CONNECTED',4),
+                    ('D','PI002','INS001','Y',NULL,2,NULL,NULL,'Y',0,-2,2,'OK',5);""")
 
             class Cursor:
                 def __enter__(self):
@@ -167,12 +170,13 @@ class Flow(unittest.TestCase):
                  patch.object(vision, "IMAGE_DIR", images), patch.object(vision_ingest, "IMAGE_DIR", images):
                 equip = {"recipe_effective_from":"2026-01-01","weld_type":{"PI001":"TEST","PI002":"TEST"},
                          "machines":{code:{"manufacturer":"TEST","model_name":"TEST","install_date":"2026-01-01"}
-                                     for code in ("CAM-PI001","CAM-PI002","WELD-001")}}
-                equip["machines"]["WELD-001"].update(machine_name="LX3-QTR-LWR-WELD-001",electrode_type="TEST",tip_type="TEST",
-                                                     tip_change_cycle=100,tip_dress_cycle=10)
+                                     for code in ("CAM-PI001","CAM-PI002","WELD-001","WELD-002")}}
+                for code in ("WELD-001", "WELD-002"):
+                    equip["machines"][code].update(machine_name=f"LX3-QTR-LWR-{code}",electrode_type="TEST",tip_type="TEST",
+                                                   tip_change_cycle=100,tip_dress_cycle=10)
                 setup(equip)
                 setup(equip)
-                self.assertEqual(db.query("SELECT COUNT(*) n FROM m_weld_machine")[0]["n"], 1)
+                self.assertEqual(db.query("SELECT COUNT(*) n FROM m_weld_machine")[0]["n"], 2)
                 self.assertEqual(db.query("SELECT machine_name FROM m_machine WHERE machine_code='WELD-001'")[0]["machine_name"],
                                  "LX3-QTR-LWR-WELD-001")
                 pairs = db.query("""SELECT w.weld_point_code, m.machine_code AS welder, c.machine_code AS camera
@@ -180,7 +184,7 @@ class Flow(unittest.TestCase):
                     JOIN m_machine m ON m.machine_id=s.machine_id JOIN m_machine c ON c.machine_id=w.vision_machine_id
                     ORDER BY w.weld_point_code""")
                 self.assertEqual([(p["weld_point_code"],p["welder"],p["camera"]) for p in pairs],
-                                 [("PI001","WELD-001","CAM-PI001"),("PI002","WELD-001","CAM-PI002")])
+                                 [("PI001","WELD-001","CAM-PI001"),("PI002","WELD-002","CAM-PI002")])
                 with socket.socket() as sock:
                     sock.bind(("127.0.0.1", 0))
                     pem, private = local_certificate(root)
@@ -210,6 +214,10 @@ class Flow(unittest.TestCase):
         rows = [dict(point_cd=code,ins_cd="INS001",p_result=result,insp_dt=moment,
                      result_img_name=f"{code}.jpg",result_img_path=str(root),yolo_ng_reason="surface")
                 for code,result in [("PI001","Y"),("PI002","N")]]
+        rows[0].update(spc_ins_displacement_raw=0, spc_std_lsl=-2, spc_std_usl=2,
+                       spc_ins_result="OK", spc_ins_mode=5)
+        rows[1].update(spc_ins_displacement_raw=-99, spc_std_lsl=-2, spc_std_usl=2,
+                       spc_ins_result="LASER NOT CONNECTED", spc_ins_mode=4)
         self.assertEqual(api.request("POST","/api/vision-ingest/inspections","{}",key="wrong")[0], 401)
         photos = {}
         for number,color in [(1,"green"),(2,"red")]:
@@ -236,6 +244,21 @@ class Flow(unittest.TestCase):
         self.assertEqual([(c["partNo"],c["result"]) for c in cards],[(1,"OK"),(2,"NG")])
         for c in cards:
             self.assertEqual(api.request("GET",f"/api/vision/images/{c['imageId']}"),(200,photos[c["partNo"]]))
+        for card, expected in zip(cards, (
+            {"raw_displacement": 0, "lower_limit": -2, "upper_limit": 2, "result_text": "OK",
+             "mode": "5", "status": "measured", "error_code": None},
+            {"raw_displacement": None, "lower_limit": -2, "upper_limit": 2, "result_text": "LASER NOT CONNECTED",
+             "mode": "4", "status": "error", "error_code": -99},
+        )):
+            status, response = api.request("GET", f"/api/vision/details/{card['detailId']}")
+            self.assertEqual(status, 200, response)
+            self.assertEqual(json.loads(response)["spc"], expected)
+        old_payload = sender.payload(product, rows)
+        for point in old_payload["points"]:
+            del point["spc"]
+        self.assertEqual(api.request("POST", "/api/vision-ingest/inspections", json.dumps(old_payload))[0], 200)
+        self.assertEqual(db.query("SELECT spc_error_code FROM t_vision_inspection_detail WHERE detail_id=?",
+                                  (cards[1]["detailId"],))[0]["spc_error_code"], -99)
         paths = db.query("SELECT detail_id,image_path FROM t_vision_image ORDER BY detail_id")
         folder = f"aqis/2026-08-24/{serial}/Result"
         self.assertEqual([p["image_path"] for p in paths], [f"{folder}/PI001.jpg", f"{folder}/PI002.jpg"])
