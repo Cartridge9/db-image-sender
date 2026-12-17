@@ -93,6 +93,13 @@ def create_test_db(path):
 
 
 class Flow(unittest.TestCase):
+    def test_yolo_distance_preserves_signed_and_zero_values(self):
+        from sender import finite_number
+        self.assertEqual(finite_number("-0.31"), -0.31)
+        self.assertEqual(finite_number("0"), 0)
+        self.assertIsNone(finite_number(None))
+        self.assertIsNone(finite_number("nan"))
+
     def test_source_filters_and_late_finalization(self):
         with closing(sqlite3.connect(":memory:")) as source:
             source.row_factory = sqlite3.Row
@@ -100,13 +107,13 @@ class Flow(unittest.TestCase):
                 CREATE TABLE t_prdt_result(prdt_sn,start_dt,end_dt,result,is_img_del,isVisible,is_test_mode);
                 CREATE TABLE t_point_result(prdt_sn,point_cd,ins_cd,p_result,yolo_ng_reason,insp_dt,
                     result_img_path,result_img_name,is_test_mode,spc_ins_displacement_raw,
-                    spc_std_lsl,spc_std_usl,spc_ins_result,spc_ins_mode);
+                    spc_std_lsl,spc_std_usl,spc_ins_result,spc_ins_mode,yolo_ins_distance);
                 INSERT INTO t_prdt_result VALUES
                     ('A',1,2,NULL,'N','Y','N'), ('B',1,2,'OK','N','N','N'),
                     ('C',1,2,'OK','N','Y','Y'), ('D',1,2,'NG','Y','Y','N');
                 INSERT INTO t_point_result VALUES
-                    ('D','PI001','INS001','N',NULL,2,NULL,NULL,'N',-99,-2,2,'LASER NOT CONNECTED',4),
-                    ('D','PI002','INS001','Y',NULL,2,NULL,NULL,'Y',0,-2,2,'OK',5);""")
+                    ('D','PI001','INS001','N',NULL,2,NULL,NULL,'N',-99,-2,2,'LASER NOT CONNECTED',4,-0.31),
+                    ('D','PI002','INS001','Y',NULL,2,NULL,NULL,'Y',0,-2,2,'OK',5,0);""")
 
             class Cursor:
                 def __enter__(self):
@@ -215,9 +222,9 @@ class Flow(unittest.TestCase):
                      result_img_name=f"{code}.jpg",result_img_path=str(root),yolo_ng_reason="surface")
                 for code,result in [("PI001","Y"),("PI002","N")]]
         rows[0].update(spc_ins_displacement_raw=0, spc_std_lsl=-2, spc_std_usl=2,
-                       spc_ins_result="OK", spc_ins_mode=5)
+                       spc_ins_result="OK", spc_ins_mode=5, yolo_ins_distance=0)
         rows[1].update(spc_ins_displacement_raw=-99, spc_std_lsl=-2, spc_std_usl=2,
-                       spc_ins_result="LASER NOT CONNECTED", spc_ins_mode=4)
+                       spc_ins_result="LASER NOT CONNECTED", spc_ins_mode=4, yolo_ins_distance=-0.31)
         self.assertEqual(api.request("POST","/api/vision-ingest/inspections","{}",key="wrong")[0], 401)
         photos = {}
         for number,color in [(1,"green"),(2,"red")]:
@@ -253,12 +260,16 @@ class Flow(unittest.TestCase):
             status, response = api.request("GET", f"/api/vision/details/{card['detailId']}")
             self.assertEqual(status, 200, response)
             self.assertEqual(json.loads(response)["spc"], expected)
+            self.assertEqual(json.loads(response)["yolo_ins_distance"], [0, -0.31][card["partNo"]-1])
         old_payload = sender.payload(product, rows)
         for point in old_payload["points"]:
             del point["spc"]
+            del point["yolo_ins_distance"]
         self.assertEqual(api.request("POST", "/api/vision-ingest/inspections", json.dumps(old_payload))[0], 200)
         self.assertEqual(db.query("SELECT spc_error_code FROM t_vision_inspection_detail WHERE detail_id=?",
                                   (cards[1]["detailId"],))[0]["spc_error_code"], -99)
+        self.assertEqual(db.query("SELECT yolo_ins_distance FROM t_vision_inspection_detail WHERE detail_id=?",
+                                  (cards[1]["detailId"],))[0]["yolo_ins_distance"], -0.31)
         paths = db.query("SELECT detail_id,image_path FROM t_vision_image ORDER BY detail_id")
         folder = f"aqis/2026-08-24/{serial}/Result"
         self.assertEqual([p["image_path"] for p in paths], [f"{folder}/PI001.jpg", f"{folder}/PI002.jpg"])

@@ -10,7 +10,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
 from backend import db
@@ -26,7 +26,31 @@ def authenticate(x_api_key: str = Header(default="")):
 
 
 router = APIRouter(prefix="/api/vision-ingest", dependencies=[Depends(authenticate)])
-POINTS = {"PI001": ("CAM-PI001", "WELD-001"), "PI002": ("CAM-PI002", "WELD-001")}
+POINTS = {"PI001": ("CAM-PI001", "WELD-001"), "PI002": ("CAM-PI002", "WELD-002")}
+
+
+class SpcReading(BaseModel):
+    raw_displacement: FiniteFloat | None = None
+    lower_limit: FiniteFloat | None = None
+    upper_limit: FiniteFloat | None = None
+    result_text: str | None = Field(default=None, max_length=1000)
+    mode: str | None = Field(default=None, max_length=20)
+
+    def storage_values(self):
+        message = (self.result_text or "").strip() or None
+        raw = self.raw_displacement
+        error_code = -99 if raw == -99 else None
+        failed = (message or "").casefold().startswith((
+            "not detected", "bolt not detected", "thread not detected",
+            "no image available", "laser not connected", "thread inspection error",
+        ))
+        if error_code is not None or failed:
+            status, raw = "error", None
+        elif raw is None or self.mode in ("0", "3"):
+            status, raw = "unavailable", None
+        else:
+            status = "measured"
+        return raw, self.lower_limit, self.upper_limit, message, self.mode, status, error_code
 
 
 class Point(BaseModel):
@@ -35,6 +59,8 @@ class Point(BaseModel):
     result: Literal["OK", "NG"]
     defect: str | None = Field(default=None, max_length=255)
     captured: datetime
+    spc: SpcReading | None = None
+    yolo_ins_distance: FiniteFloat | None = None
 
 
 class Inspection(BaseModel):
@@ -80,12 +106,13 @@ def inspection(item: Inspection):
     if end < start:
         raise HTTPException(422, "Inspection ends before it starts")
     with transaction() as conn:
-        master = conn.execute("""SELECT l.line_id, p.product_id, r.recipe_id
+        masters = conn.execute("""SELECT l.line_id, p.product_id, r.recipe_id
             FROM m_line l CROSS JOIN m_product p JOIN m_recipe r ON r.product_id=p.product_id
-            WHERE l.line_code='LX3' AND p.product_code='QTR-LWR-HW'
-              AND r.recipe_no='LX3-QTR-LWR-HW-DEFAULT' AND r.version=1""").fetchone()
-        if not master:
-            raise HTTPException(409, "Missing LX3 master data")
+            WHERE l.line_code IN ('LX3', 'LX3 QTR LWR') AND p.product_code='QTR-LWR-HW'
+              AND r.recipe_no='LX3-QTR-LWR-HW-DEFAULT' AND r.version=1""").fetchall()
+        if len(masters) != 1:
+            raise HTTPException(409, "Missing or ambiguous LX3 master data")
+        master = masters[0]
         lot = conn.execute("SELECT lot_id,line_id,product_id,recipe_id FROM t_lot WHERE lot_no=?", (item.serial,)).fetchone()
         if lot:
             if tuple(lot)[1:] != tuple(master):
@@ -99,13 +126,13 @@ def inspection(item: Inspection):
                 VALUES (?,?,?,?,?,?,?)""", (item.serial, *master, start, end, item.result)).lastrowid
         details = {}
         for p in item.points:
-            camera, welder = POINTS[p.code]
+            camera, _ = POINTS[p.code]
             rows = conn.execute("""SELECT c.machine_id,w.weld_point_id FROM m_weld_point w
                 JOIN m_machine c ON c.machine_id=w.vision_machine_id
                 JOIN m_weld_machine wm ON wm.weld_machine_id=w.weld_machine_id
                 JOIN m_machine m ON m.machine_id=wm.machine_id
-                WHERE c.machine_code=? AND w.weld_point_code=? AND m.machine_code=?""",
-                (camera, p.code, welder)).fetchall()
+                WHERE c.machine_code=? AND w.weld_point_code=? AND m.machine_type='WELDER'""",
+                (camera, p.code)).fetchall()
             if len(rows) != 1:
                 raise HTTPException(409, f"Invalid master data for {p.code}")
             machine, weld_point = rows[0]
@@ -132,8 +159,18 @@ def inspection(item: Inspection):
                     (header, weld_point, p.result, defect)).lastrowid
                 conn.execute("""INSERT INTO aqis_point_import (prdt_sn,point_cd,ins_cd,detail_id,captured_time)
                     VALUES (?,?,?,?,?)""", (item.serial, p.code, p.ins_cd, detail, captured))
+            if p.spc is not None:
+                conn.execute("""UPDATE t_vision_inspection_detail SET
+                    spc_raw_displacement=?, spc_lower_limit=?, spc_upper_limit=?, spc_result_text=?,
+                    spc_mode=?, spc_measurement_status=?, spc_error_code=?
+                    WHERE detail_id=?""", (*p.spc.storage_values(), detail))
+            if p.yolo_ins_distance is not None:
+                conn.execute("UPDATE t_vision_inspection_detail SET yolo_ins_distance=? WHERE detail_id=?",
+                             (p.yolo_ins_distance, detail))
             details[p.code] = detail
-        return {"lot_id": lot_id, "details": details}
+        return {"lot_id": lot_id, "details": details,
+                "spc_saved": any(point.spc is not None for point in item.points),
+                "yolo_distance_saved": any(point.yolo_ins_distance is not None for point in item.points)}
 
 
 def path_component(value):
