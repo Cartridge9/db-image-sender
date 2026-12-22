@@ -33,8 +33,8 @@ def batches(conn, serial=None, *, after="", through=None, keys=None, include_pen
         verdict = "(result IN ('OK','NG') OR result IS NULL)" if include_pending else "result IN ('OK','NG')"
         with conn.cursor() as cur:
             cur.execute(f"""SELECT p.*,r.point_cd,r.ins_cd,r.p_result,r.yolo_ng_reason,r.insp_dt,
-                       r.result_img_path,r.result_img_name,r.yolo_ins_distance,r.spc_ins_displacement_raw,
-                       r.spc_std_lsl,r.spc_std_usl,r.spc_ins_result,r.spc_ins_mode
+                       r.result_img_path,r.result_img_name,r.yolo_ins_distance,
+                       r.spc_std_lsl,r.spc_std_usl
                 FROM (SELECT prdt_sn,start_dt,end_dt,result,is_img_del FROM t_prdt_result
                       WHERE {condition} AND {verdict}
                         AND COALESCE(isVisible,'Y') <> 'N' AND COALESCE(is_test_mode,'N') <> 'Y'
@@ -67,14 +67,9 @@ def finite_number(value):
 
 
 def spc_payload(row):
-    mode = row.get("spc_ins_mode")
-    message = (row.get("spc_ins_result") or "").strip()
     return {
-        "raw_displacement": finite_number(row.get("spc_ins_displacement_raw")),
         "lower_limit": finite_number(row.get("spc_std_lsl")),
         "upper_limit": finite_number(row.get("spc_std_usl")),
-        "result_text": message or None,
-        "mode": (str(mode).strip() or None) if mode is not None else None,
     }
 
 

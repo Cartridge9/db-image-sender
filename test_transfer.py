@@ -225,6 +225,8 @@ class Flow(unittest.TestCase):
                        spc_ins_result="OK", spc_ins_mode=5, yolo_ins_distance=0)
         rows[1].update(spc_ins_displacement_raw=-99, spc_std_lsl=-2, spc_std_usl=2,
                        spc_ins_result="LASER NOT CONNECTED", spc_ins_mode=4, yolo_ins_distance=-0.31)
+        for point in sender.payload(product, rows)["points"]:
+            self.assertEqual(point["spc"], {"lower_limit": -2, "upper_limit": 2})
         self.assertEqual(api.request("POST","/api/vision-ingest/inspections","{}",key="wrong")[0], 401)
         photos = {}
         for number,color in [(1,"green"),(2,"red")]:
@@ -252,15 +254,18 @@ class Flow(unittest.TestCase):
         for c in cards:
             self.assertEqual(api.request("GET",f"/api/vision/images/{c['imageId']}"),(200,photos[c["partNo"]]))
         for card, expected in zip(cards, (
-            {"raw_displacement": 0, "lower_limit": -2, "upper_limit": 2, "result_text": "OK",
-             "mode": "5", "status": "measured", "error_code": None},
-            {"raw_displacement": None, "lower_limit": -2, "upper_limit": 2, "result_text": "LASER NOT CONNECTED",
-             "mode": "4", "status": "error", "error_code": -99},
+            {"raw_displacement": None, "lower_limit": -2, "upper_limit": 2, "result_text": None,
+             "mode": None, "status": "unavailable", "error_code": None},
+            {"raw_displacement": None, "lower_limit": -2, "upper_limit": 2, "result_text": None,
+             "mode": None, "status": "unavailable", "error_code": None},
         )):
             status, response = api.request("GET", f"/api/vision/details/{card['detailId']}")
             self.assertEqual(status, 200, response)
             self.assertEqual(json.loads(response)["spc"], expected)
             self.assertEqual(json.loads(response)["yolo_ins_distance"], [0, -0.31][card["partNo"]-1])
+        db.execute("UPDATE t_vision_inspection_detail SET spc_error_code=-99 WHERE detail_id=?",
+                   (cards[1]["detailId"],))
+        self.assertTrue(sender.transfer(product, rows, state, client, root))
         old_payload = sender.payload(product, rows)
         for point in old_payload["points"]:
             del point["spc"]
